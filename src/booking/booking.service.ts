@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotAcceptableException,
   NotFoundException,
@@ -102,5 +103,38 @@ export class BookingService {
       orderId: randomUUID(),
     });
     return bookings;
+  }
+
+  // 가게 운영자가 결제된 예약을 수락하면 예약을 확정한다.
+  async acceptBooking(bookingId: string, userId: string) {
+    // 예약을 조회해 수락 권한을 확인할 가게를 찾는다.
+    const booking = await this.prisma.db.orm.public.Reservations.where({
+      id: bookingId,
+    }).first();
+
+    if (!booking) {
+      throw new NotFoundException('예약을 찾을 수 없습니다.');
+    }
+
+    // 가게에 등록된 운영자와 로그인한 사용자 ID를 대조한다.
+    const location = await this.prisma.db.orm.public.Locations.where({
+      id: booking?.locationId,
+    })
+      .select('managerId')
+      .first();
+
+    if (location?.managerId !== userId) {
+      throw new ForbiddenException('이 예약을 수락할 권한이 없습니다.');
+    }
+    // 결제가 완료된 대기 예약만 확정한다.
+    const updatedBooking = await this.prisma.db.orm.public.Reservations.where({
+      id: bookingId,
+      status: 'pending',
+      paymentStatus: 'paid',
+    }).update({ status: 'confirmed' });
+
+    if (!updatedBooking) {
+      throw new ConflictException('현재 상태에서는 예약을 수락할 수 없습니다.');
+    }
   }
 }
