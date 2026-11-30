@@ -27,6 +27,7 @@
     "@nestjs/platform-express": "^11.0.1",
     "@prisma/orm-postgres": "^8.0.0-rc.18",
     "@supabase/supabase-js": "^2.118.0",
+    "axios": "^1.21.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "dayjs": "^1.11.23",
