@@ -1,8 +1,10 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotAcceptableException,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,6 +13,7 @@ import { CreateBookingDto } from './dto/create-booking.dto';
 import dayjs from 'dayjs';
 import isBetween from 'dayjs/plugin/isBetween';
 import { randomUUID } from 'crypto';
+import axios from 'axios';
 
 dayjs.extend(isBetween);
 
@@ -135,6 +138,72 @@ export class BookingService {
 
     if (!updatedBooking) {
       throw new ConflictException('현재 상태에서는 예약을 수락할 수 없습니다.');
+    }
+  }
+
+  // 가게 운영자가 예약을 거절하면 결제를 전액 취소하고 예약에 반영한다.
+  // 1. 운영자 권한과 거절 가능한 예약 상태를 확인한다.
+  // 2. 토스에 전액 취소를 요청하고 처리 결과를 확인한다.
+  // 3. 예약과 결제 상태를 취소로 기록한다.
+  async rejectBooking(bookingId: string, userId: string) {
+    // 예약을 조회해 거절 권한을 확인할 가게를 찾는다.
+    const booking = await this.prisma.db.orm.public.Reservations.where({
+      id: bookingId,
+    }).first();
+
+    if (!booking) {
+      throw new NotFoundException('예약을 찾을 수 없습니다.');
+    }
+
+    // 가게에 등록된 운영자와 로그인한 사용자 ID를 대조한다.
+    const location = await this.prisma.db.orm.public.Locations.where({
+      id: booking?.locationId,
+    })
+      .select('managerId')
+      .first();
+
+    if (location?.managerId !== userId) {
+      throw new ForbiddenException('이 예약을 거절할 권한이 없습니다.');
+    }
+
+    // 결제된 대기 예약의 결제 키만 토스 취소 요청에 사용한다.
+    if (
+      booking.status !== 'pending' ||
+      booking.paymentStatus !== 'paid' ||
+      !booking.paymentKey
+    ) {
+      throw new ConflictException('현재 상태에서는 예약을 거절할 수 없습니다.');
+    }
+
+    const secretKey = process.env.TOSS_SECRET_KEY;
+
+    if (!secretKey) {
+      throw new InternalServerErrorException(
+        '토스 시크릿키가 설정되지 않았습니다.',
+      );
+    }
+
+    // 취소 금액을 생략해 승인된 결제의 전액을 취소한다.
+    const { data } = await axios.post(
+      `https://api.tosspayments.com/v1/payments/${booking.paymentKey}/cancel`,
+      { cancelReason: '가게 운영자가 예약을 거절했습니다.' },
+      { auth: { username: secretKey, password: '' } },
+    );
+
+    // 요청한 결제 건의 전액 취소가 확인된 뒤에만 예약을 갱신한다.
+    if (data.status !== 'CANCELED' || data.paymentKey !== booking.paymentKey) {
+      throw new BadGatewayException('토스 결제 취소가 완료되지 않았습니다.');
+    }
+
+    // 예약과 결제 상태를 함께 취소로 저장한다.
+    const updatedBooking = await this.prisma.db.orm.public.Reservations.where({
+      id: bookingId,
+      status: 'pending',
+      paymentStatus: 'paid',
+    }).update({ status: 'cancelled', paymentStatus: 'cancelled' });
+
+    if (!updatedBooking) {
+      throw new ConflictException('예약 거절 상태를 저장할 수 없습니다.');
     }
   }
 }

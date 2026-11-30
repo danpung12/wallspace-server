@@ -38,4 +38,11 @@ export class BookingController {
   acceptBooking(@Param('id') bookingId: string, @Req() req) {
     return this.bookingService.acceptBooking(bookingId, req.user.id);
   }
+
+  // POST /booking/:id/reject — 로그인한 가게 운영자의 예약 거절 요청을 받는다.
+  @Post(':id/reject')
+  @UseGuards(AuthGuard)
+  rejectBooking(@Param('id') bookingId: string, @Req() req) {
+    return this.bookingService.rejectBooking(bookingId, req.user.id);
+  }
 }
