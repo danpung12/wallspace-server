@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Param,
   Post,
   Req,
   UseGuards,
@@ -29,5 +30,19 @@ export class BookingController {
   @UsePipes(new ValidationPipe({ whitelist: true }))
   Booking(@Req() req, @Body() body: CreateBookingDto) {
     return this.bookingService.Booking(req.user.id, body);
+  }
+
+  // POST /booking/:id/accept — 로그인한 가게 운영자의 예약 수락 요청을 받는다.
+  @Post(':id/accept')
+  @UseGuards(AuthGuard)
+  acceptBooking(@Param('id') bookingId: string, @Req() req) {
+    return this.bookingService.acceptBooking(bookingId, req.user.id);
+  }
+
+  // POST /booking/:id/reject — 로그인한 가게 운영자의 예약 거절 요청을 받는다.
+  @Post(':id/reject')
+  @UseGuards(AuthGuard)
+  rejectBooking(@Param('id') bookingId: string, @Req() req) {
+    return this.bookingService.rejectBooking(bookingId, req.user.id);
   }
 }
