@@ -208,27 +208,106 @@ export class BookingService {
       );
     }
 
-    // 취소 금액을 생략해 승인된 결제의 전액을 취소한다.
-    const { data } = await axios.post(
-      `https://api.tosspayments.com/v1/payments/${booking.paymentKey}/cancel`,
-      { cancelReason: '가게 운영자가 예약을 거절했습니다.' },
-      { auth: { username: secretKey, password: '' } },
-    );
-
-    // 요청한 결제 건의 전액 취소가 확인된 뒤에만 예약을 갱신한다.
-    if (data.status !== 'CANCELED' || data.paymentKey !== booking.paymentKey) {
-      throw new BadGatewayException('토스 결제 취소가 완료되지 않았습니다.');
-    }
-
-    // 조회한 예약 상태와 결제 완료 상태가 유지된 경우에만 취소로 변경한다.
-    const updatedBooking = await this.prisma.db.orm.public.Reservations.where({
+    // 결제 상태를 먼저 변경해 동시에 들어온 요청 중 한 건만 취소를 진행한다.
+    const cancelStart = await this.prisma.db.orm.public.Reservations.where({
       id: booking.id,
       status: booking.status,
       paymentStatus: 'paid',
-    }).update({ status: 'cancelled', paymentStatus: 'cancelled' });
+    }).update({ paymentStatus: 'cancelling' });
 
-    if (!updatedBooking) {
-      throw new ConflictException('예약 거절 상태를 저장할 수 없습니다.');
+    if (!cancelStart) {
+      throw new ConflictException('예약 상태가 변경되었습니다.');
+    }
+
+    // 취소 금액을 생략해 승인된 결제의 전액을 취소한다.
+    try {
+      const { data } = await axios
+        .post(
+          `https://api.tosspayments.com/v1/payments/${booking.paymentKey}/cancel`,
+          { cancelReason: '가게 운영자가 예약을 거절했습니다.' },
+          {
+            auth: { username: secretKey, password: '' },
+            headers: {
+              'Idempotency-Key': `cancel-${booking.id}`,
+            },
+          },
+        )
+        .catch((error) => {
+          // 응답을 받지 못한 경우에만 같은 멱등키로 한 번 더 요청한다.
+          if (
+            axios.isAxiosError(error) &&
+            error.config &&
+            error.request &&
+            !error.response &&
+            error.code !== 'ERR_CANCELED'
+          ) {
+            return axios.request(error.config);
+          }
+
+          throw error;
+        });
+
+      // 요청한 결제 건의 전액 취소가 확인된 뒤에만 예약을 갱신한다.
+      if (
+        data.status !== 'CANCELED' ||
+        data.paymentKey !== booking.paymentKey
+      ) {
+        throw new BadGatewayException('토스 결제 취소가 완료되지 않았습니다.');
+      }
+
+      // 취소 처리 중인 예약에 전액 환불 결과를 저장한다.
+      const cancelComplete = await this.prisma.db.orm.public.Reservations.where(
+        {
+          id: booking.id,
+          status: booking.status,
+          paymentStatus: 'cancelling',
+        },
+      ).update({ status: 'cancelled', paymentStatus: 'cancelled' });
+
+      if (!cancelComplete) {
+        throw new ConflictException('예약 거절 상태를 저장할 수 없습니다.');
+      }
+    } catch (error) {
+      // 취소 응답을 확인하거나 저장하지 못한 경우 토스에서 결제 상태를 다시 조회한다.
+      const { data } = await axios.get(
+        `https://api.tosspayments.com/v1/payments/${booking.paymentKey}`,
+        { auth: { username: secretKey, password: '' } },
+      );
+
+      // 환불 거절 사유가 확인되고 결제가 유지된 경우에만 결제 완료 상태로 되돌린다.
+      const errorCode = axios.isAxiosError(error)
+        ? error.response?.data?.code
+        : undefined;
+      if (
+        data.status === 'DONE' &&
+        (errorCode === 'REFUND_REJECTED' ||
+          errorCode === 'INVALID_REFUND_ACCOUNT_INFO' ||
+          errorCode === 'INVALID_REFUND_ACCOUNT_NUMBER' ||
+          errorCode === 'FORBIDDEN_BANK_REFUND_REQUEST' ||
+          errorCode === 'FAILED_CLOSED_ACCOUNT_REFUND')
+      ) {
+        await this.prisma.db.orm.public.Reservations.where({
+          id: booking.id,
+          status: booking.status,
+          paymentStatus: 'cancelling',
+        }).update({ paymentStatus: 'paid' });
+      }
+
+      // 재조회로 전액 환불을 확인한 경우에도 예약과 결제 상태를 함께 변경한다.
+      if (data.status === 'CANCELED') {
+        const cancelComplete =
+          await this.prisma.db.orm.public.Reservations.where({
+            id: booking.id,
+            status: booking.status,
+            paymentStatus: 'cancelling',
+          }).update({ status: 'cancelled', paymentStatus: 'cancelled' });
+
+        if (!cancelComplete) {
+          throw new ConflictException('예약 거절 상태를 저장할 수 없습니다.');
+        }
+      } else {
+        throw new BadGatewayException('결제 취소가 완료되지 않았습니다');
+      }
     }
   }
 }
