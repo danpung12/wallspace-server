@@ -45,4 +45,11 @@ export class BookingController {
   rejectBooking(@Param('id') bookingId: string, @Req() req) {
     return this.bookingService.rejectBooking(bookingId, req.user.id);
   }
+
+  // POST /booking/:id/cancel — 로그인한 작가의 예약 취소 요청을 받는다.
+  @Post(':id/cancel')
+  @UseGuards(AuthGuard)
+  cancelMyBooking(@Param('id') bookingId: string, @Req() req) {
+    return this.bookingService.cancelMyBooking(bookingId, req.user.id);
+  }
 }

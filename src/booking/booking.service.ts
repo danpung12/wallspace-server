@@ -147,12 +147,8 @@ export class BookingService {
     }
   }
 
-  // 가게 운영자가 예약을 거절하면 결제를 전액 취소하고 예약에 반영한다.
-  // 1. 운영자 권한과 거절 가능한 예약 상태를 확인한다.
-  // 2. 토스에 전액 취소를 요청하고 처리 결과를 확인한다.
-  // 3. 예약과 결제 상태를 취소로 기록한다.
-  async rejectBooking(bookingId: string, userId: string) {
-    // 예약을 조회해 거절 권한을 확인할 가게를 찾는다.
+  // 거절과 취소에 필요한 예약을 조회하고, 없으면 처리를 중단한다.
+  async searchBooking(bookingId: string) {
     const booking = await this.prisma.db.orm.public.Reservations.where({
       id: bookingId,
     }).first();
@@ -161,9 +157,16 @@ export class BookingService {
       throw new NotFoundException('예약을 찾을 수 없습니다.');
     }
 
+    return booking;
+  }
+
+  // 가게 운영 권한을 확인한 뒤 공통 환불 처리를 요청한다.
+  async rejectBooking(bookingId: string, userId: string) {
+    const booking = await this.searchBooking(bookingId);
+
     // 가게에 등록된 운영자와 로그인한 사용자 ID를 대조한다.
     const location = await this.prisma.db.orm.public.Locations.where({
-      id: booking?.locationId,
+      id: booking.locationId,
     })
       .select('managerId')
       .first();
@@ -172,9 +175,25 @@ export class BookingService {
       throw new ForbiddenException('이 예약을 거절할 권한이 없습니다.');
     }
 
-    // 결제된 대기 예약의 결제 키만 토스 취소 요청에 사용한다.
+    await this.cancelBooking(booking);
+  }
+
+  // 예약을 신청한 작가만 본인 예약을 취소할 수 있다.
+  async cancelMyBooking(bookingId: string, userId: string) {
+    const booking = await this.searchBooking(bookingId);
+
+    if (booking.artistId !== userId) {
+      throw new ForbiddenException('이 예약을 취소할 권한이 없습니다.');
+    }
+
+    await this.cancelBooking(booking);
+  }
+
+  // 운영자와 작가의 요청에 따라 결제된 대기 또는 확정 예약을 전액 환불한다.
+  async cancelBooking(booking) {
+    // 예약 상태와 결제 완료 여부, 환불에 필요한 결제 키를 확인한다.
     if (
-      booking.status !== 'pending' ||
+      (booking.status !== 'pending' && booking.status !== 'confirmed') ||
       booking.paymentStatus !== 'paid' ||
       !booking.paymentKey
     ) {
@@ -201,10 +220,10 @@ export class BookingService {
       throw new BadGatewayException('토스 결제 취소가 완료되지 않았습니다.');
     }
 
-    // 예약과 결제 상태를 함께 취소로 저장한다.
+    // 조회한 예약 상태와 결제 완료 상태가 유지된 경우에만 취소로 변경한다.
     const updatedBooking = await this.prisma.db.orm.public.Reservations.where({
-      id: bookingId,
-      status: 'pending',
+      id: booking.id,
+      status: booking.status,
       paymentStatus: 'paid',
     }).update({ status: 'cancelled', paymentStatus: 'cancelled' });
 
